@@ -33,7 +33,6 @@ def test_predict_spam_and_ham():
         spam_resp = client.post(
             "/api/v1/predict",
             json={
-                "subject": "Free $1000 gift card",
                 "text": "Congratulations! You won a free $1000 gift card. Click here to claim your prize now!",
             },
         )
@@ -46,7 +45,6 @@ def test_predict_spam_and_ham():
         ham_resp = client.post(
             "/api/v1/predict",
             json={
-                "subject": "Project meeting notes",
                 "text": "Hi team, please find attached the meeting notes from yesterday's project sync. Thanks!",
             },
         )

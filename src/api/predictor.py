@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 
 from src.api.schemas import KeywordContribution, PredictRequest, PredictResponse
-from src.preprocess.text_cleaner import combine_subject_and_body
+from src.preprocess.text_cleaner import clean_text
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL_PATH = PROJECT_DIR / "models" / "best_model.pkl"
@@ -118,7 +118,7 @@ class SpamClassifierService:
             raise RuntimeError("Model is not loaded.")
 
         t0 = time.perf_counter()
-        cleaned = combine_subject_and_body(request.subject, request.text)
+        cleaned = clean_text(request.text)
         prob_spam = float(self.model.predict_proba([cleaned])[0][1])
         prob_ham = 1.0 - prob_spam
 

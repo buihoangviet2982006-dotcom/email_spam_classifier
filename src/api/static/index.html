@@ -238,9 +238,6 @@
           <button class="btn btn-pill" onclick="fillSample('ham2')">Mẫu Ham 2 (Báo cáo)</button>
         </div>
 
-        <label for="subject">Tiêu đề email (tùy chọn)</label>
-        <input id="subject" type="text" placeholder="Ví dụ: Project sync meeting notes" />
-
         <label for="emailText">Nội dung email (tiếng Anh)</label>
         <textarea id="emailText" placeholder="Dán hoặc nhập nội dung email cần kiểm tra vào đây..."></textarea>
 
@@ -266,58 +263,21 @@
         </div>
       </div>
     </div>
-
-    <div class="card" style="margin-top:20px;">
-      <h2 class="card-title">Bảng So sánh 5 Thuật toán Máy học (16,593 mẫu Test)</h2>
-      <div style="overflow-x:auto;">
-        <table>
-          <thead>
-            <tr>
-              <th>Hạng</th>
-              <th>Thuật toán</th>
-              <th class="num">Accuracy</th>
-              <th class="num">Precision</th>
-              <th class="num">Recall</th>
-              <th class="num">F1-Score</th>
-              <th class="num">ROC-AUC</th>
-              <th class="num">Số lỗi</th>
-            </tr>
-          </thead>
-          <tbody id="comparisonBody">
-            <tr><td colspan="8" style="color:var(--muted);">Đang tải dữ liệu so sánh...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
   </div>
 
   <script>
     const SAMPLES = {
-      spam1: {
-        subject: "Congratulations! You have won $1000 gift card",
-        text: "URGENT! Claim your FREE $1000 gift card now. Click here immediately to verify your bank details and receive cash prize today!"
-      },
-      spam2: {
-        subject: "Best online pharmacy deals - 80% off",
-        text: "Get discount medications online with no prescription needed. Fast worldwide shipping, lowest price guaranteed. Visit http://cheap-meds-now.biz"
-      },
-      ham1: {
-        subject: "Meeting notes from yesterday's project sync",
-        text: "Hi team, please find attached the meeting notes and action items from yesterday's sync. Let me know if you have any feedback before Friday."
-      },
-      ham2: {
-        subject: "Re: Quarterly report review",
-        text: "Thanks for sending the updated spreadsheet. I reviewed the numbers with Louise and everything looks good for Monday's presentation."
-      }
+      spam1: "Congratulations! You have won $1000 gift card. URGENT! Claim your FREE $1000 gift card now. Click here immediately to verify your bank details and receive cash prize today!",
+      spam2: "Best online pharmacy deals - 80% off. Get discount medications online with no prescription needed. Fast worldwide shipping, lowest price guaranteed. Visit http://cheap-meds-now.biz",
+      ham1: "Hi team, please find attached the meeting notes and action items from yesterday's project sync. Let me know if you have any feedback before Friday.",
+      ham2: "Thanks for sending the updated spreadsheet for quarterly report review. I reviewed the numbers with Louise and everything looks good for Monday's presentation."
     };
 
     function fillSample(key) {
-      document.getElementById("subject").value = SAMPLES[key].subject;
-      document.getElementById("emailText").value = SAMPLES[key].text;
+      document.getElementById("emailText").value = SAMPLES[key];
     }
 
     function clearForm() {
-      document.getElementById("subject").value = "";
       document.getElementById("emailText").value = "";
       document.getElementById("resultBox").innerHTML =
         '<p class="placeholder-msg">Nhập nội dung email hoặc chọn một mẫu có sẵn bên trái rồi bấm <strong>Phân loại Email</strong> để xem nhãn dự đoán, xác suất và từ khóa ảnh hưởng.</p>';
@@ -331,27 +291,12 @@
         const accPct = (data.best_metrics.accuracy * 100).toFixed(2);
         document.getElementById("modelBadgeText").textContent =
           `Model chính: ${data.best_model_name} (${accPct}% Accuracy)`;
-
-        const tbody = document.getElementById("comparisonBody");
-        tbody.innerHTML = data.comparison.map(row => `
-          <tr class="${row.is_best ? 'best-row' : ''}">
-            <td><span class="rank-badge">#${row.rank}</span></td>
-            <td>${row.model_name} ${row.is_best ? '⭐' : ''}</td>
-            <td class="num">${(row.accuracy * 100).toFixed(2)}%</td>
-            <td class="num">${(row.precision_spam * 100).toFixed(2)}%</td>
-            <td class="num">${(row.recall_spam * 100).toFixed(2)}%</td>
-            <td class="num">${(row.f1_spam * 100).toFixed(2)}%</td>
-            <td class="num">${row.roc_auc.toFixed(4)}</td>
-            <td class="num">${row.errors.toLocaleString()}</td>
-          </tr>
-        `).join("");
       } catch (e) {
         document.getElementById("modelBadgeText").textContent = "Không tải được thông tin mô hình";
       }
     }
 
     async function predict() {
-      const subject = document.getElementById("subject").value;
       const text = document.getElementById("emailText").value;
       const threshold = parseFloat(document.getElementById("threshold").value);
       const box = document.getElementById("resultBox");
@@ -366,7 +311,7 @@
         const res = await fetch("/api/v1/predict", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ subject, text, threshold })
+          body: JSON.stringify({ text, threshold })
         });
         const data = await res.json();
         if (!res.ok) {

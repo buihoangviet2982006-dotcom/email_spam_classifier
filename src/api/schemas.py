@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class PredictRequest(BaseModel):
-    subject: str = Field(default="", description="Tiêu đề email (tùy chọn)")
     text: str = Field(..., min_length=1, description="Nội dung email cần phân loại")
     threshold: float = Field(
         default=0.5,
