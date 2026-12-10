@@ -340,10 +340,8 @@ def plot_comparison(
     roc_curves: dict[str, tuple[np.ndarray, np.ndarray, float]],
     out_path: Path,
 ) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(21, 6.0))
     colors = ["#2563eb", "#16a34a", "#f97316", "#a855f7", "#eab308", "#06b6d4"]
 
-    # Panel 1: 5-Fold CV F1 (mean ± std) vs Test F1
     x = np.arange(len(df))
     width = 0.36
     cv_f1 = df["cv_f1_mean"].values * 100
@@ -361,6 +359,9 @@ def plot_comparison(
 
     min_pct = float(min(cv_f1.min(), test_f1.min()))
     y_bottom = max(0.0, min(90.0, np.floor(min_pct / 5.0) * 5.0 - 2.0))
+
+    # Figure 1 (compact 2-panel for A4 report): 5-Fold CV F1 vs Test F1 + ROC Curves
+    fig, axes = plt.subplots(1, 2, figsize=(14.0, 5.2))
 
     bars1 = axes[0].bar(
         x - width / 2,
@@ -387,7 +388,7 @@ def plot_comparison(
             f"{val:.2f}%",
             ha="center",
             va="bottom",
-            fontsize=7.5,
+            fontsize=8,
             rotation=90,
         )
     for bar, val in zip(bars2, test_f1):
@@ -397,19 +398,18 @@ def plot_comparison(
             f"{val:.2f}%",
             ha="center",
             va="bottom",
-            fontsize=7.5,
+            fontsize=8,
             rotation=90,
         )
 
     axes[0].set_ylim(y_bottom, 103.5)
     axes[0].set_xticks(x)
-    axes[0].set_xticklabels(short_names, fontsize=8.5)
-    axes[0].set_ylabel("F1-Score (%)")
-    axes[0].set_title("5-Fold CV F1 (mean ± std) vs Test F1")
-    axes[0].legend(loc="lower left", fontsize=8.5)
+    axes[0].set_xticklabels(short_names, fontsize=9)
+    axes[0].set_ylabel("F1-Score (%)", fontsize=10)
+    axes[0].set_title("5-Fold CV F1 (mean ± std) vs Test F1", fontsize=11.5)
+    axes[0].legend(loc="lower left", fontsize=9)
     axes[0].grid(axis="y", linestyle="--", alpha=0.5)
 
-    # Panel 2: ROC Curves on Held-out Test Set
     for i, row in df.iterrows():
         name = row["model_name"]
         fpr, tpr, auc = roc_curves[name]
@@ -423,16 +423,22 @@ def plot_comparison(
     axes[1].plot([0, 1], [0, 1], "k--", lw=1, label="Random Guess")
     axes[1].set_xlim([0.0, 1.0])
     axes[1].set_ylim([0.0, 1.02])
-    axes[1].set_xlabel("False Positive Rate")
-    axes[1].set_ylabel("True Positive Rate")
-    axes[1].set_title("Đường cong ROC trên tập Test")
-    axes[1].legend(loc="lower right", fontsize=8)
+    axes[1].set_xlabel("False Positive Rate", fontsize=10)
+    axes[1].set_ylabel("True Positive Rate", fontsize=10)
+    axes[1].set_title("Đường cong ROC trên tập Test", fontsize=11.5)
+    axes[1].legend(loc="lower right", fontsize=8.5)
     axes[1].grid(True, linestyle="--", alpha=0.5)
 
-    # Panel 3: Trade-off Test F1 vs Inference Latency (bubble size = Model Size MB)
+    plt.tight_layout()
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+    # Figure 2 (separate figure): Trade-off Test F1 vs Inference Latency & Model Size
+    tradeoff_path = out_path.with_name("model_tradeoff.png")
+    fig2, ax = plt.subplots(figsize=(8.2, 5.0))
     for i, (_, row) in enumerate(df.iterrows()):
-        bubble = max(80.0, float(row["model_size_mb"]) * 55.0)
-        axes[2].scatter(
+        bubble = max(90.0, float(row["model_size_mb"]) * 55.0)
+        ax.scatter(
             row["inference_ms_per_1000"],
             row["f1_spam"] * 100,
             s=bubble,
@@ -442,16 +448,16 @@ def plot_comparison(
             linewidth=1.0,
             label=f"{row['model_name']} ({row['model_size_mb']:.2f} MB)",
         )
-    axes[2].set_xlabel("Thời gian suy luận (ms / 1,000 email)")
-    axes[2].set_ylabel("Test F1-Score (%)")
-    axes[2].set_ylim(y_bottom, 101.0)
-    axes[2].set_title("Đánh đổi Hiệu năng vs Tốc độ & Dung lượng")
-    axes[2].legend(loc="lower left", fontsize=7.5)
-    axes[2].grid(True, linestyle="--", alpha=0.5)
+    ax.set_xlabel("Thời gian suy luận (ms / 1,000 email)", fontsize=10)
+    ax.set_ylabel("Test F1-Score (%)", fontsize=10)
+    ax.set_ylim(y_bottom, 100.8)
+    ax.set_title("Đánh đổi Hiệu năng vs Tốc độ suy luận & Dung lượng mô hình", fontsize=11.5)
+    ax.legend(loc="lower left", fontsize=8.5)
+    ax.grid(True, linestyle="--", alpha=0.5)
 
     plt.tight_layout()
-    fig.savefig(out_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    fig2.savefig(tradeoff_path, dpi=150, bbox_inches="tight")
+    plt.close(fig2)
 
 
 if __name__ == "__main__":
