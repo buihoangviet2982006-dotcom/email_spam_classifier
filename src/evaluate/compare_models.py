@@ -1,4 +1,6 @@
-"""Evaluate all trained spam classification models and select the best one."""
+"""Evaluate all trained spam classification models with 5-Fold CV, build Soft Voting Ensemble,
+select the best model strictly via CV (no test snooping), and evaluate generalization on Test.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +16,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from sklearn.base import clone
+from sklearn.ensemble import VotingClassifier
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
@@ -23,6 +28,8 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
+from sklearn.model_selection import StratifiedKFold, cross_validate
+from sklearn.pipeline import Pipeline
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_DIR / "data" / "processed"
@@ -30,33 +37,56 @@ MODELS_DIR = PROJECT_DIR / "models"
 RESULTS_DIR = PROJECT_DIR / "results"
 FIGURES_DIR = PROJECT_DIR / "reports" / "figures"
 
+TFIDF_PARAMS = dict(stop_words="english", max_features=20000, ngram_range=(1, 2))
+
 MODEL_SPECS = [
     {
-        "key": "decision_tree",
-        "name": "Decision Tree",
-        "filename": "decision_tree.pkl",
+        "key": "voting_ensemble",
+        "name": "Soft Voting Ensemble (LR+SVM+NB)",
+        "filename": "voting_ensemble.pkl",
+        "cv_n_jobs": 1,
     },
     {
         "key": "logistic_regression",
         "name": "Logistic Regression",
         "filename": "logistic_regression_spam_pipeline.pkl",
+        "cv_n_jobs": 1,
     },
     {
         "key": "svm",
         "name": "SVM (LinearSVC + Calibrated)",
         "filename": "svm_spam_pipeline.pkl",
+        "cv_n_jobs": 1,
     },
     {
         "key": "naive_bayes",
         "name": "Multinomial Naive Bayes",
         "filename": "naive_bayes.pkl",
+        "cv_n_jobs": 1,
+    },
+    {
+        "key": "decision_tree",
+        "name": "Decision Tree",
+        "filename": "decision_tree.pkl",
+        "cv_n_jobs": 1,
     },
     {
         "key": "random_forest",
         "name": "Random Forest",
         "filename": "random_forest.pkl",
+        "cv_n_jobs": 1,
     },
 ]
+
+
+def load_train_data() -> tuple[pd.Series, pd.Series]:
+    train_path = DATA_DIR / "train.csv"
+    if not train_path.is_file():
+        raise FileNotFoundError(f"Train dataset not found: {train_path}")
+    df = pd.read_csv(train_path)
+    X_train = df["text"].fillna("").astype(str)
+    y_train = df["label"].astype(int)
+    return X_train, y_train
 
 
 def load_test_data() -> tuple[pd.Series, pd.Series]:
@@ -77,12 +107,78 @@ def get_spam_scores(model, X: pd.Series) -> np.ndarray:
     return model.predict(X).astype(float)
 
 
+def _extract_classifier(pipeline):
+    if hasattr(pipeline, "named_steps"):
+        for step_name in ("clf", "naive_bayes", "tree", "forest"):
+            if step_name in pipeline.named_steps:
+                return pipeline.named_steps[step_name]
+        return list(pipeline.named_steps.values())[-1]
+    return pipeline
+
+
+def build_and_save_voting_ensemble(X_train: pd.Series, y_train: pd.Series) -> tuple[Pipeline, float]:
+    """Build a compact Soft Voting Ensemble sharing one TF-IDF vectorizer across LR, SVM, and NB."""
+    required = {
+        "lr": MODELS_DIR / "logistic_regression_spam_pipeline.pkl",
+        "svm": MODELS_DIR / "svm_spam_pipeline.pkl",
+        "nb": MODELS_DIR / "naive_bayes.pkl",
+    }
+    estimators = []
+    for name, path in required.items():
+        if not path.is_file():
+            raise FileNotFoundError(f"Base model required for Voting Ensemble not found: {path}")
+        with path.open("rb") as f:
+            pipe = pickle.load(f)
+        estimators.append((name, clone(_extract_classifier(pipe))))
+
+    ensemble_pipeline = Pipeline([
+        ("tfidf", TfidfVectorizer(**TFIDF_PARAMS)),
+        ("clf", VotingClassifier(estimators=estimators, voting="soft", weights=[2, 2, 1])),
+    ])
+
+    t0 = time.perf_counter()
+    ensemble_pipeline.fit(X_train, y_train)
+    train_time_s = time.perf_counter() - t0
+
+    out_path = MODELS_DIR / "voting_ensemble.pkl"
+    with out_path.open("wb") as f:
+        pickle.dump(ensemble_pipeline, f, protocol=pickle.HIGHEST_PROTOCOL)
+
+    return ensemble_pipeline, train_time_s
+
+
 def evaluate_all_models() -> dict:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
+    X_train, y_train = load_train_data()
     X_test, y_test = load_test_data()
     sample_1000 = X_test.iloc[: min(1000, len(X_test))]
+
+    # 1. Build & save Soft Voting Ensemble on Train set
+    print("Building Soft Voting Ensemble (LR + Calibrated SVM + Multinomial NB)...")
+    _, ensemble_train_time_s = build_and_save_voting_ensemble(X_train, y_train)
+    print(f"Soft Voting Ensemble trained in {ensemble_train_time_s:.2f}s.")
+
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+    # Precompute TF-IDF strictly inside each CV fold once (zero data leakage, 6x faster)
+    print("Precomputing 5-Fold TF-IDF matrices strictly inside each fold (zero leakage)...")
+    t_pre = time.perf_counter()
+    cv_folds: list[tuple] = []
+    for fold_idx, (tr_idx, va_idx) in enumerate(cv.split(X_train, y_train), start=1):
+        vec = TfidfVectorizer(**TFIDF_PARAMS)
+        X_tr_f = vec.fit_transform(X_train.iloc[tr_idx])
+        X_va_f = vec.transform(X_train.iloc[va_idx])
+        cv_folds.append((X_tr_f, y_train.iloc[tr_idx].values, X_va_f, y_train.iloc[va_idx].values))
+        print(f"  Fold {fold_idx}/5 vectorized ({X_tr_f.shape[0]:,} train / {X_va_f.shape[0]:,} val)")
+    print(f"5-Fold TF-IDF precomputation done in {time.perf_counter() - t_pre:.1f}s.")
+
+    # Precompute full-train TF-IDF once for fair classifier train-time measurement
+    t_vec_full = time.perf_counter()
+    full_vec = TfidfVectorizer(**TFIDF_PARAMS)
+    X_train_full_vec = full_vec.fit_transform(X_train)
+    vec_full_time_s = time.perf_counter() - t_vec_full
 
     records: list[dict] = []
     roc_curves: dict[str, tuple[np.ndarray, np.ndarray, float]] = {}
@@ -95,6 +191,34 @@ def evaluate_all_models() -> dict:
         with model_path.open("rb") as f:
             model = pickle.load(f)
 
+        base_clf = _extract_classifier(model)
+        print(f"Running 5-Fold Stratified CV for {spec['name']}...")
+        fold_accs, fold_f1s, fold_aucs = [], [], []
+        for X_tr_f, y_tr_f, X_va_f, y_va_f in cv_folds:
+            clf_fold = clone(base_clf)
+            clf_fold.fit(X_tr_f, y_tr_f)
+            y_va_pred = clf_fold.predict(X_va_f)
+            y_va_score = get_spam_scores(clf_fold, X_va_f)
+            fold_accs.append(float(accuracy_score(y_va_f, y_va_pred)))
+            fold_f1s.append(float(f1_score(y_va_f, y_va_pred, zero_division=0)))
+            fold_aucs.append(float(roc_auc_score(y_va_f, y_va_score)))
+
+        cv_acc_mean = float(np.mean(fold_accs))
+        cv_acc_std = float(np.std(fold_accs))
+        cv_f1_mean = float(np.mean(fold_f1s))
+        cv_f1_std = float(np.std(fold_f1s))
+        cv_auc_mean = float(np.mean(fold_aucs))
+        cv_auc_std = float(np.std(fold_aucs))
+
+        # Measure end-to-end Train Time (TF-IDF vectorization + classifier fit on full Train)
+        if spec["key"] == "voting_ensemble":
+            train_time_s = ensemble_train_time_s
+        else:
+            t_fit = time.perf_counter()
+            clone(base_clf).fit(X_train_full_vec, y_train)
+            train_time_s = vec_full_time_s + (time.perf_counter() - t_fit)
+
+        # Final generalization evaluation on held-out Test set
         t0 = time.perf_counter()
         y_pred = model.predict(X_test)
         y_score = get_spam_scores(model, X_test)
@@ -119,6 +243,13 @@ def evaluate_all_models() -> dict:
                 "key": spec["key"],
                 "model_name": spec["name"],
                 "model_file": spec["filename"],
+                "cv_f1_mean": round(cv_f1_mean, 6),
+                "cv_f1_std": round(cv_f1_std, 6),
+                "cv_accuracy_mean": round(cv_acc_mean, 6),
+                "cv_accuracy_std": round(cv_acc_std, 6),
+                "cv_roc_auc_mean": round(cv_auc_mean, 6),
+                "cv_roc_auc_std": round(cv_auc_std, 6),
+                "train_time_s": round(train_time_s, 2),
                 "accuracy": round(acc, 6),
                 "precision_spam": round(prec, 6),
                 "recall_spam": round(rec, 6),
@@ -135,9 +266,9 @@ def evaluate_all_models() -> dict:
             }
         )
 
-    # Sort by highest accuracy, then F1-Spam, then ROC-AUC
+    # Strictly select best model via 5-Fold CV on Train set (no test snooping)
     records.sort(
-        key=lambda r: (r["accuracy"], r["f1_spam"], r["roc_auc"]),
+        key=lambda r: (r["cv_f1_mean"], r["cv_roc_auc_mean"], r["cv_accuracy_mean"]),
         reverse=True,
     )
     for rank, rec in enumerate(records, start=1):
@@ -163,7 +294,8 @@ def evaluate_all_models() -> dict:
         "best_model_name": best["model_name"],
         "source_model_file": best["model_file"],
         "best_model_path": "models/best_model.pkl",
-        "selection_criterion": "Highest test Accuracy (tie-breaker: F1-Spam, ROC-AUC)",
+        "selection_criterion": "Highest 5-Fold CV F1-Score on Train set (tie-breaker: CV ROC-AUC, CV Accuracy)",
+        "train_samples": int(len(y_train)),
         "test_samples": int(len(y_test)),
         "selected_at": datetime.now(timezone.utc).isoformat(),
         "best_metrics": best,
@@ -176,13 +308,27 @@ def evaluate_all_models() -> dict:
     # Generate comparison chart
     plot_comparison(df_results, roc_curves, FIGURES_DIR / "model_comparison.png")
 
-    print("=== MODEL COMPARISON SUMMARY ===")
+    print("\n=== MODEL COMPARISON SUMMARY (RANKED BY 5-FOLD CV F1) ===")
     print(
         df_results[
-            ["rank", "model_name", "accuracy", "precision_spam", "recall_spam", "f1_spam", "roc_auc", "errors"]
+            [
+                "rank",
+                "model_name",
+                "cv_f1_mean",
+                "cv_f1_std",
+                "f1_spam",
+                "accuracy",
+                "roc_auc",
+                "train_time_s",
+                "model_size_mb",
+            ]
         ].to_string(index=False)
     )
-    print(f"\nSelected main model: {best['model_name']} (Accuracy: {best['accuracy']*100:.2f}%)")
+    print(
+        f"\nSelected main model: {best['model_name']} "
+        f"(5-Fold CV F1: {best['cv_f1_mean']*100:.2f}% ± {best['cv_f1_std']*100:.2f}% | "
+        f"Test Acc: {best['accuracy']*100:.2f}%)"
+    )
     print(f"Copied to: {best_dst}")
     print(f"Metadata : {meta_out}")
     print(f"CSV      : {csv_out}")
@@ -194,48 +340,79 @@ def plot_comparison(
     roc_curves: dict[str, tuple[np.ndarray, np.ndarray, float]],
     out_path: Path,
 ) -> None:
-    fig, axes = plt.subplots(1, 2, figsize=(16, 5.8))
+    fig, axes = plt.subplots(1, 3, figsize=(21, 6.0))
+    colors = ["#2563eb", "#16a34a", "#f97316", "#a855f7", "#eab308", "#06b6d4"]
 
-    metrics = ["accuracy", "precision_spam", "recall_spam", "f1_spam", "roc_auc"]
-    metric_labels = ["Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"]
-    x = np.arange(len(metrics))
-    n_models = len(df)
-    width = 0.78 / max(n_models, 1)
-    colors = ["#2563eb", "#16a34a", "#f97316", "#a855f7", "#eab308"]
+    # Panel 1: 5-Fold CV F1 (mean ± std) vs Test F1
+    x = np.arange(len(df))
+    width = 0.36
+    cv_f1 = df["cv_f1_mean"].values * 100
+    cv_std = df["cv_f1_std"].values * 100
+    test_f1 = df["f1_spam"].values * 100
+    short_names = [
+        n.replace("Soft Voting Ensemble (LR+SVM+NB)", "Voting\nEnsemble")
+        .replace("SVM (LinearSVC + Calibrated)", "SVM\n(Calibrated)")
+        .replace("Multinomial Naive Bayes", "Naive\nBayes")
+        .replace("Logistic Regression", "Logistic\nRegression")
+        .replace("Decision Tree", "Decision\nTree")
+        .replace("Random Forest", "Random\nForest")
+        for n in df["model_name"]
+    ]
 
-    min_pct = float(df[metrics].min().min() * 100)
+    min_pct = float(min(cv_f1.min(), test_f1.min()))
     y_bottom = max(0.0, min(90.0, np.floor(min_pct / 5.0) * 5.0 - 2.0))
 
-    for i, (_, row) in enumerate(df.iterrows()):
-        vals = [row[m] * 100 for m in metrics]
-        offset = (i - (n_models - 1) / 2.0) * width
-        bars = axes[0].bar(
-            x + offset,
-            vals,
-            width,
-            label=row["model_name"],
-            color=colors[i % len(colors)],
+    bars1 = axes[0].bar(
+        x - width / 2,
+        cv_f1,
+        width,
+        yerr=cv_std,
+        capsize=4,
+        label="5-Fold CV F1 (Train)",
+        color="#2563eb",
+        alpha=0.9,
+    )
+    bars2 = axes[0].bar(
+        x + width / 2,
+        test_f1,
+        width,
+        label="Test F1 (Held-out)",
+        color="#16a34a",
+        alpha=0.9,
+    )
+    for bar, val in zip(bars1, cv_f1):
+        axes[0].text(
+            bar.get_x() + bar.get_width() / 2,
+            val + 0.35,
+            f"{val:.2f}%",
+            ha="center",
+            va="bottom",
+            fontsize=7.5,
+            rotation=90,
         )
-        for bar, val in zip(bars, vals):
-            axes[0].text(
-                bar.get_x() + bar.get_width() / 2,
-                val + 0.3,
-                f"{val:.2f}%",
-                ha="center",
-                va="bottom",
-                fontsize=7,
-                rotation=90,
-            )
+    for bar, val in zip(bars2, test_f1):
+        axes[0].text(
+            bar.get_x() + bar.get_width() / 2,
+            val + 0.35,
+            f"{val:.2f}%",
+            ha="center",
+            va="bottom",
+            fontsize=7.5,
+            rotation=90,
+        )
 
-    axes[0].set_ylim(y_bottom, 104)
+    axes[0].set_ylim(y_bottom, 103.5)
     axes[0].set_xticks(x)
-    axes[0].set_xticklabels(metric_labels)
-    axes[0].set_ylabel("Score (%)")
-    axes[0].set_title("So sánh hiệu năng các thuật toán trên tập Test")
-    axes[0].legend(loc="lower right", fontsize=8.5)
+    axes[0].set_xticklabels(short_names, fontsize=8.5)
+    axes[0].set_ylabel("F1-Score (%)")
+    axes[0].set_title("5-Fold CV F1 (mean ± std) vs Test F1")
+    axes[0].legend(loc="lower left", fontsize=8.5)
     axes[0].grid(axis="y", linestyle="--", alpha=0.5)
 
-    for i, (name, (fpr, tpr, auc)) in enumerate(roc_curves.items()):
+    # Panel 2: ROC Curves on Held-out Test Set
+    for i, row in df.iterrows():
+        name = row["model_name"]
+        fpr, tpr, auc = roc_curves[name]
         axes[1].plot(
             fpr,
             tpr,
@@ -248,9 +425,29 @@ def plot_comparison(
     axes[1].set_ylim([0.0, 1.02])
     axes[1].set_xlabel("False Positive Rate")
     axes[1].set_ylabel("True Positive Rate")
-    axes[1].set_title("Đường cong ROC của các mô hình")
-    axes[1].legend(loc="lower right")
+    axes[1].set_title("Đường cong ROC trên tập Test")
+    axes[1].legend(loc="lower right", fontsize=8)
     axes[1].grid(True, linestyle="--", alpha=0.5)
+
+    # Panel 3: Trade-off Test F1 vs Inference Latency (bubble size = Model Size MB)
+    for i, (_, row) in enumerate(df.iterrows()):
+        bubble = max(80.0, float(row["model_size_mb"]) * 55.0)
+        axes[2].scatter(
+            row["inference_ms_per_1000"],
+            row["f1_spam"] * 100,
+            s=bubble,
+            color=colors[i % len(colors)],
+            alpha=0.82,
+            edgecolors="#1e293b",
+            linewidth=1.0,
+            label=f"{row['model_name']} ({row['model_size_mb']:.2f} MB)",
+        )
+    axes[2].set_xlabel("Thời gian suy luận (ms / 1,000 email)")
+    axes[2].set_ylabel("Test F1-Score (%)")
+    axes[2].set_ylim(y_bottom, 101.0)
+    axes[2].set_title("Đánh đổi Hiệu năng vs Tốc độ & Dung lượng")
+    axes[2].legend(loc="lower left", fontsize=7.5)
+    axes[2].grid(True, linestyle="--", alpha=0.5)
 
     plt.tight_layout()
     fig.savefig(out_path, dpi=150, bbox_inches="tight")

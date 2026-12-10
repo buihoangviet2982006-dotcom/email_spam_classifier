@@ -33,7 +33,8 @@ app = FastAPI(
     title="Spam Email Classifier API",
     description=(
         "REST API phân loại Email Spam / Ham sử dụng mô hình máy học tốt nhất "
-        "được lựa chọn tự động từ so sánh Decision Tree, Logistic Regression và SVM."
+        "được lựa chọn tự động qua 5-Fold Cross-Validation từ 6 mô hình "
+        "(Soft Voting Ensemble, Logistic Regression, SVM, Naive Bayes, Decision Tree, Random Forest)."
     ),
     version="1.0.0",
     lifespan=lifespan,

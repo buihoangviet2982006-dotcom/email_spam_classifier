@@ -74,16 +74,32 @@ class SpamClassifierService:
             self._feature_names = None
             return
 
-        if hasattr(clf, "coef_"):
-            self._linear_coefs = np.asarray(clf.coef_[0], dtype=float)
-        elif hasattr(clf, "calibrated_classifiers_"):
+        self._linear_coefs = self._extract_linear_coefs(clf)
+
+    @classmethod
+    def _extract_linear_coefs(cls, est: Any) -> np.ndarray | None:
+        if hasattr(est, "coef_"):
+            return np.asarray(est.coef_[0], dtype=float)
+        if hasattr(est, "calibrated_classifiers_"):
             coef_list = []
-            for cc in clf.calibrated_classifiers_:
-                est = getattr(cc, "estimator", None)
-                if est is not None and hasattr(est, "coef_"):
-                    coef_list.append(np.asarray(est.coef_[0], dtype=float))
+            for cc in est.calibrated_classifiers_:
+                inner = getattr(cc, "estimator", None)
+                if inner is not None and hasattr(inner, "coef_"):
+                    coef_list.append(np.asarray(inner.coef_[0], dtype=float))
             if coef_list:
-                self._linear_coefs = np.mean(coef_list, axis=0)
+                return np.mean(coef_list, axis=0)
+        if hasattr(est, "estimators_"):
+            sub_coefs = []
+            for sub in est.estimators_:
+                c = cls._extract_linear_coefs(sub)
+                if c is not None:
+                    norm = float(np.linalg.norm(c))
+                    sub_coefs.append(c / norm if norm > 0 else c)
+            if sub_coefs:
+                return np.mean(sub_coefs, axis=0)
+        if hasattr(est, "feature_log_prob_") and len(est.feature_log_prob_) == 2:
+            return np.asarray(est.feature_log_prob_[1] - est.feature_log_prob_[0], dtype=float)
+        return None
 
     def _explain(self, cleaned_text: str, top_k: int = 5) -> list[KeywordContribution]:
         if self._tfidf is None or self._feature_names is None or self._linear_coefs is None:

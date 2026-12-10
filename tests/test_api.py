@@ -24,8 +24,12 @@ def test_model_info_endpoint():
         assert resp.status_code == 200
         data = resp.json()
         assert data["best_model_name"]
-        assert len(data["comparison"]) == 5
+        assert len(data["comparison"]) == 6
         assert data["comparison"][0]["is_best"] is True
+        for row in data["comparison"]:
+            assert "cv_f1_mean" in row
+            assert "cv_f1_std" in row
+            assert "train_time_s" in row
 
 
 def test_predict_spam_and_ham():
