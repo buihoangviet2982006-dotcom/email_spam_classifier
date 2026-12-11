@@ -1,0 +1,9 @@
+# Minimal production dependencies for the Spam Email Classifier API
+# Pinned to match the exact training environment of models/best_model.pkl
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+joblib>=1.4.0
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+pydantic==2.14.4

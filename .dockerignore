@@ -1,0 +1,22 @@
+# Ignore local environment, datasets, notebooks, and training artifacts
+.git/
+.gitignore
+.venv/
+.pytest_cache/
+.vscode/
+__pycache__/
+*.py[cod]
+
+data/
+notebooks/
+reports/
+results/
+tests/
+pytest.ini
+README.md
+LICENSE
+
+# Only keep best_model.pkl and model_metadata.json in the production image
+models/*
+!models/best_model.pkl
+!models/model_metadata.json
